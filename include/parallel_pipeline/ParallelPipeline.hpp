@@ -53,6 +53,7 @@ private:
     
     // 线程池和协程作用域
     std::unique_ptr<exec::static_thread_pool> pool_;
+    std::unique_ptr<exec::static_thread_pool> callback_pool_;  // 单线程，用于执行回调
     std::unique_ptr<exec::async_scope> scope_;
     
     // 状态管理
@@ -65,56 +66,55 @@ private:
 
     // Worker 协程
     exec::task<void> worker(int worker_id) {
-        auto sched = pool_->get_scheduler();
+        auto worker_sched = pool_->get_scheduler();
+        auto callback_sched = callback_pool_->get_scheduler();
         
         while (true) {
-            // 异步等待任务
             Frame<Input> task = co_await task_queue_.dequeue();
             
-            // 检查关闭信号
             if (task.is_shutdown()) {
                 co_return;
             }
             
-            // 检查是否已取消
+            // 取消的任务：放入 reorder buffer 维持顺序，但不触发回调
             if (task.is_cancelled()) {
-                reorder_buffer_->put(task.seq, ResultItem {
-                    std::move(task.data),
-                    std::nullopt,
-                    "Task cancelled"
+                auto ready_results = reorder_buffer_->put_and_flush(task.seq, ResultItem{
+                    std::move(task.data), std::nullopt, std::nullopt
                 });
                 pending_count_--;
+                
+                if (!ready_results.empty()) {
+                    co_await stdexec::schedule(callback_sched);
+                    for (auto& [seq, item] : ready_results) {
+                        handle_result(seq, std::move(item));
+                    }
+                }
                 continue;
             }
             
-            // 切换到线程池执行处理
-            co_await stdexec::schedule(sched);
+            // 切换到 worker 线程执行处理
+            co_await stdexec::schedule(worker_sched);
             
-            // 再次检查取消（在等待调度期间可能被取消）
-            if (task.is_cancelled()) {
-                reorder_buffer_->put(task.seq, ResultItem{
-                    std::move(task.data),
-                    std::nullopt,
-                    "Task cancelled"
-                });
-                pending_count_--;
-                continue;
-            }
-            
-            // 执行用户处理函数，捕获异常
             ResultItem result_item{std::move(task.data), std::nullopt, std::nullopt};
             try {
-                Output output = config_.processor(result_item.input);
-                result_item.output = std::move(output);
+                result_item.output = config_.processor(result_item.input);
             } catch (const std::exception& e) {
                 result_item.error_msg = e.what();
             } catch (...) {
                 result_item.error_msg = "Unknown exception";
             }
             
-            // 放入重排序缓冲区
-            reorder_buffer_->put(task.seq, std::move(result_item));
+            // 放入重排序缓冲区，获取所有就绪结果
+            auto ready_results = reorder_buffer_->put_and_flush(task.seq, std::move(result_item));
             pending_count_--;
+            
+            // 切换到回调线程执行回调
+            if (!ready_results.empty()) {
+                co_await stdexec::schedule(callback_sched);
+                for (auto& [seq, item] : ready_results) {
+                    handle_result(seq, std::move(item));
+                }
+            }
         }
     }
 
@@ -125,14 +125,14 @@ private:
             if (config_.on_result) {
                 config_.on_result(seq, item.input, item.output.value());
             }
-        } else {
-            // 失败
+        } else if (item.error_msg.has_value()) {
+            // 失败（有错误信息表示是异常，不是取消）
             if (config_.on_error) {
-                std::runtime_error err(item.error_msg.value_or("Unknown error"));
+                std::runtime_error err(item.error_msg.value());
                 config_.on_error(seq, item.input, err);
             }
-            // 如果没有 on_error，静默忽略
         }
+        // 取消的任务（output 和 error_msg 都为空）不触发任何回调
     }
 
     // 驱动线程：运行 sync_wait
@@ -144,16 +144,13 @@ public:
     // 构造函数 - 立即启动 workers
     explicit ParallelPipeline(Config config)
         :   config_(std::move(config)), 
-            pool_(std::make_unique<exec::static_thread_pool>(config_.num_workers)), 
+            pool_(std::make_unique<exec::static_thread_pool>(config_.num_workers)),
+            callback_pool_(std::make_unique<exec::static_thread_pool>(1)),  // 单线程回调池
             scope_(std::make_unique<exec::async_scope>()), 
             running_(true)
     {
         // 创建重排序缓冲区
-        reorder_buffer_ = std::make_unique<ReorderBuffer<ResultItem>>(
-            [this](size_t seq, ResultItem item) {
-                handle_result(seq, std::move(item));
-            }
-        );
+        reorder_buffer_ = std::make_unique<ReorderBuffer<ResultItem>>();
         
         // 启动 worker 协程
         for (size_t i = 0; i < config_.num_workers; ++i) {

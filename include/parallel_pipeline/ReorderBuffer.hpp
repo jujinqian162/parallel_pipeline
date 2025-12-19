@@ -1,9 +1,9 @@
 #pragma once
 
 #include <cstddef>
-#include <functional>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 template<typename T>
 struct Frame {
@@ -23,30 +23,26 @@ class ReorderBuffer {
     std::mutex mtx_;
     size_t next_seq_ = 0;
     std::unordered_map<size_t, T> buffer_;
-    std::function<void(size_t, T)> output_callback_;  // (seq, result)
 
 public:
-    explicit ReorderBuffer(std::function<void(size_t, T)> callback)
-        : output_callback_(std::move(callback)) {}
+    ReorderBuffer() = default;
 
-    void put(size_t seq, T result) {
+    // 放入结果并返回所有连续就绪的结果
+    std::vector<std::pair<size_t, T>> put_and_flush(size_t seq, T result) {
         std::lock_guard lock{mtx_};
         buffer_[seq] = std::move(result);
-        flush_ready();
+        
+        std::vector<std::pair<size_t, T>> ready;
+        while (buffer_.contains(next_seq_)) {
+            ready.emplace_back(next_seq_, std::move(buffer_[next_seq_]));
+            buffer_.erase(next_seq_);
+            next_seq_++;
+        }
+        return ready;
     }
 
     size_t next_expected() const {
         std::lock_guard lock{const_cast<std::mutex&>(mtx_)};
         return next_seq_;
-    }
-
-private:
-    void flush_ready() {
-        while (buffer_.contains(next_seq_)) {
-            T result = std::move(buffer_[next_seq_]);
-            buffer_.erase(next_seq_);
-            output_callback_(next_seq_, std::move(result));
-            next_seq_++;
-        }
     }
 };
