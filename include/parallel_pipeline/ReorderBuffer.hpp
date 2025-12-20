@@ -1,9 +1,9 @@
 #pragma once
 
+#include "AsyncQueue.hpp"
 #include <cstddef>
 #include <mutex>
 #include <unordered_map>
-#include <vector>
 
 template<typename T>
 struct Frame {
@@ -20,29 +20,30 @@ struct Frame {
 
 template<typename T>
 class ReorderBuffer {
-    std::mutex mtx_;
+    mutable std::mutex mtx_;
     size_t next_seq_ = 0;
     std::unordered_map<size_t, T> buffer_;
+    AsyncQueue<std::pair<size_t, T>>* output_queue_;
 
 public:
-    ReorderBuffer() = default;
+    explicit ReorderBuffer(AsyncQueue<std::pair<size_t, T>>* output_queue)
+        : output_queue_(output_queue) {}
 
-    // 放入结果并返回所有连续就绪的结果
-    std::vector<std::pair<size_t, T>> put_and_flush(size_t seq, T result) {
+    // 放入结果，自动 flush 就绪的结果到输出队列
+    void put(size_t seq, T result) {
         std::lock_guard lock{mtx_};
         buffer_[seq] = std::move(result);
         
-        std::vector<std::pair<size_t, T>> ready;
+        // flush 所有连续就绪的结果
         while (buffer_.contains(next_seq_)) {
-            ready.emplace_back(next_seq_, std::move(buffer_[next_seq_]));
+            output_queue_->enqueue({next_seq_, std::move(buffer_[next_seq_])});
             buffer_.erase(next_seq_);
             next_seq_++;
         }
-        return ready;
     }
 
     size_t next_expected() const {
-        std::lock_guard lock{const_cast<std::mutex&>(mtx_)};
+        std::lock_guard lock{mtx_};
         return next_seq_;
     }
 };

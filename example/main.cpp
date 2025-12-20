@@ -1,11 +1,16 @@
+#include <algorithm>
 #include <parallel_pipeline/ParallelPipeline.hpp>
 #include <print>
 #include <iostream>
+#include <ranges>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <chrono>
 #include <stdexcept>
-
+#include <exec/task.hpp>
+#include <stdexec/concepts.hpp>
+#include <vector>
 using namespace std::chrono_literals;
 
 // 计算斐波那契数列
@@ -19,8 +24,10 @@ uint64_t fibonacci(int n) {
     }
     return b;
 }
+#if 1
+int main(int argc, char* argv[]) {
 
-int main() {
+    
     std::println("=== ParallelPipeline Demo ===");
     std::println("输入数字 n，将并行计算 fib(n*10)");
     std::println("多个任务并行处理，结果按输入顺序实时输出");
@@ -28,7 +35,7 @@ int main() {
 
     // 创建 pipeline - 用户只需关心：输入类型、输出类型、处理函数、结果回调
     ParallelPipeline<int, uint64_t> pipeline{{
-        .num_workers = 4,
+        .num_workers = std::thread::hardware_concurrency(),
         
         // 处理函数：直接返回结果，出错则抛异常
         .processor = [](const int& input) -> uint64_t {
@@ -36,7 +43,7 @@ int main() {
             std::println("  [Processing] 计算 fib({})...", n);
             
             // 模拟耗时计算
-            std::this_thread::sleep_for(1500ms);
+            std::this_thread::sleep_for(1s);
             
             // 出错时抛异常
             if (input < 0) {
@@ -82,13 +89,15 @@ int main() {
             continue;
         }
         
-        try {
-            int num = std::stoi(line);
-            size_t seq = pipeline.submit(num);
-            std::println("[Main] 已提交任务 #{}: 计算 fib({})", seq, num * 10);
-        } catch (...) {
-            std::println("无效输入，请输入数字");
-        }
+        std::ranges::for_each(line | std::views::split(' '), [&pipeline](auto&& sv) {
+            try {
+                if (sv.empty()) return;
+                int num = std::stoi(std::string(std::string_view(sv)));
+                size_t seq = pipeline.submit(num);
+            } catch (...) {
+                std::println(std::cerr, "无效输入，请输入数字");
+            }
+        });
         
         std::print("输入数字 (q 退出, c 取消): ");
         std::cout.flush();
@@ -100,3 +109,4 @@ int main() {
     
     return 0;
 }
+#endif
