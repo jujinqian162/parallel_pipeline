@@ -26,7 +26,7 @@ uint64_t fibonacci(int n) {
 }
 #if 1
 int main(int argc, char* argv[]) {
-
+    
     
     std::println("=== ParallelPipeline Demo ===");
     std::println("输入数字 n，将并行计算 fib(n*10)");
@@ -35,7 +35,7 @@ int main(int argc, char* argv[]) {
 
     // 创建 pipeline - 用户只需关心：输入类型、输出类型、处理函数、结果回调
     ParallelPipeline<int, uint64_t> pipeline{{
-        .num_workers = std::thread::hardware_concurrency(),
+        .num_workers = 4,
         
         // 处理函数：直接返回结果，出错则抛异常
         .processor = [](const int& input) -> uint64_t {
