@@ -42,7 +42,7 @@ parallel_pipeline/
 
 ```bash
 # 克隆项目
-git clone https://github.com/your-repo/parallel_pipeline.git
+git clone https://github.com/jujinqian162/parallel_pipeline.git
 cd parallel_pipeline
 
 # 构建
